@@ -149,3 +149,33 @@ def test_deleted_file_raises_and_leaves_the_cache(repo: Path) -> None:
 
 def test_python_files_skips_hidden_and_build_directories(repo: Path) -> None:
     assert list(PythonIndexer(repo).python_files()) == ["pkg/mod.py"]
+
+
+def test_find_everywhere_matches_plain_names_across_files(repo: Path) -> None:
+    (repo / "other.py").write_text("def run():\n    pass\n")
+
+    found = PythonIndexer(repo).find_everywhere("run")
+
+    # Files in sorted order: "other.py" comes before "pkg/mod.py".
+    assert [(s.path, s.name) for s in found] == [
+        ("other.py", "run"),
+        ("pkg/mod.py", "Greeter.Inner.run"),
+    ]
+
+
+def test_find_everywhere_with_a_qualified_name_finds_only_that_one(
+    repo: Path,
+) -> None:
+    (repo / "other.py").write_text("def run():\n    pass\n")
+
+    found = PythonIndexer(repo).find_everywhere("Inner.run")
+
+    assert [s.name for s in found] == ["Greeter.Inner.run"]
+
+
+def test_find_everywhere_needs_a_whole_name_part(repo: Path) -> None:
+    indexer = PythonIndexer(repo)
+
+    # "reet" is a suffix of "Greeter.greet" but not a whole name part.
+    assert indexer.find_everywhere("reet") == []
+    assert indexer.find_everywhere("missing") == []
