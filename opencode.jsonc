@@ -4,12 +4,13 @@
   "default_agent": "planner",
   "mcp": {
     "servers": {
-      // Stub for now; the context engine's real server takes over this name.
+      // find_symbol over the real index. --project (not --directory) keeps
+      // the working directory at the repo root, which is what gets indexed.
       "context-engine": {
         "type": "local",
         "command": [
-          "uv", "run", "--directory", "packages/orchestrator",
-          "python", "-m", "orchestrator.stub_mcp"
+          "uv", "run", "--project", "packages/context-engine",
+          "python", "-m", "context_engine.server"
         ]
       },
       // Runs commands and tests in a container. --project keeps the working

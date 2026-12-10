@@ -23,6 +23,30 @@ MVP scope (see D6 in [docs/decisions.md](../../docs/decisions.md)):
 
 After the MVP: SQLite storage, LSP integration, a call graph.
 
+## MCP server
+
+`context_engine.server` is a stdio MCP server named `context-engine`.
+`opencode.jsonc` at the repo root starts it, so OpenCode agents see its tools
+as `context-engine_<tool>`.
+
+| Tool | Arguments | Returns |
+| --- | --- | --- |
+| `find_symbol` | `name`: plain (`run`) or qualified (`Worker.run`) | Every Python class, function or method with that name, as `path:start-end kind name` (at most 50) |
+| `importers_of` | `path`: relative to the repo root (`pkg/models.py`), or a unique ending (`models.py`) | The project's Python files that import that file, sorted; if the ending matches several files, the candidates instead |
+
+A plain name also matches methods: `run` finds both `run` and `Worker.run`.
+Lines are 1-based, inclusive and include decorators. `importers_of` follows
+`import x`, `from x import y` and relative imports between project files only,
+and rebuilds the import graph on every call, so it sees unsaved-to-git edits.
+The server indexes its working directory, or `CONTEXT_ENGINE_ROOT` if set.
+
+Check it from the repo root with OpenCode 1.19.6:
+
+```bash
+opencode mcp list   # context-engine should be "connected"
+opencode run --agent coder "Where is the method find_everywhere defined?"
+```
+
 ## Using the contract
 
 Callers depend only on the `ContextRetriever` protocol. Until the
