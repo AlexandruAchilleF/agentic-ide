@@ -6,8 +6,14 @@ function decorated with ``@server.tool()`` becomes a tool the model can call;
 its docstring and type hints become the description and argument schema the
 model sees, so they are written for the model, not only for us.
 
-For now there is one tool, ``find_symbol``, built on ``PythonIndexer``. It
-replaces the orchestrator's walking-skeleton stub under the same server name.
+There are two tools, both answering what grep answers badly:
+
+- ``find_symbol``, built on ``PythonIndexer``: the exact lines of a symbol;
+- ``importers_of``, built on ``ImportGraph``: which project files import a
+  given file, i.e. what may break if it changes.
+
+The server replaces the orchestrator's walking-skeleton stub under the same
+server name.
 """
 
 import os
@@ -16,6 +22,7 @@ from pathlib import Path
 
 from mcp.server import MCPServer
 
+from context_engine.imports import ImportGraph
 from context_engine.indexer import PythonIndexer, Symbol
 
 # Environment variable that overrides the indexed directory. Without it we
@@ -83,6 +90,75 @@ def find_symbol(name: str) -> str:
     that include decorators; read exactly that line range to see the code.
     """
     return find_symbol_in(default_indexer(), name)
+
+
+def _resolve_path(indexer: PythonIndexer, path: str) -> str | list[str]:
+    """Map the path the model gave to project files.
+
+    Returns the one matching relative path, or the list of candidates when
+    there are none or several. The model may give the full relative path, an
+    absolute path, ``./a/b.py`` or only the last parts (``b.py``), so a
+    suffix is accepted if it is made of whole path parts.
+    """
+    cleaned = path.strip().replace("\\", "/")
+    root = indexer.root.as_posix().rstrip("/") + "/"
+    if cleaned.startswith(root):
+        cleaned = cleaned[len(root) :]
+    # removeprefix (not lstrip) so only one leading "./" goes, not dots that
+    # belong to the name, e.g. ".hidden.py".
+    cleaned = cleaned.removeprefix("./")
+
+    files = list(indexer.python_files())
+    if cleaned in files:
+        return cleaned
+    # The "/" in front makes "odels.py" fail to match "shop/models.py".
+    matches = [f for f in files if f.endswith("/" + cleaned)]
+    return matches[0] if len(matches) == 1 else matches
+
+
+def importers_of_in(indexer: PythonIndexer, path: str) -> str:
+    """Answer an importers_of call with the given indexer, as text for the model.
+
+    Kept separate from the tool for the same reason as ``find_symbol_in``.
+    """
+    if not path.strip():
+        return "Give the path of a Python file of the project, e.g. 'pkg/models.py'."
+
+    resolved = _resolve_path(indexer, path)
+    if isinstance(resolved, list):
+        if not resolved:
+            return (
+                f"No Python file matches '{path.strip()}'. Give a path relative "
+                "to the repository root; only .py files are in the import graph."
+            )
+        candidates = "\n".join(f"- {f}" for f in resolved)
+        return (
+            f"'{path.strip()}' matches {len(resolved)} files; ask again with "
+            f"one of these paths:\n{candidates}"
+        )
+
+    # A new graph on every call: the files may have changed since the last
+    # one, and building it is cheap at our size (see imports.py).
+    importers = ImportGraph.build(indexer).importers_of(resolved)
+    if not importers:
+        return f"No project file imports '{resolved}'."
+    count = len(importers)
+    header = f"{count} file{'s' if count != 1 else ''} import '{resolved}':"
+    return "\n".join([header, *(f"- {f}" for f in importers)])
+
+
+@server.tool()
+def importers_of(path: str) -> str:
+    """List the project's Python files that import the given Python file.
+
+    Use this before changing a file's public names, to see what may break,
+    instead of grepping for import statements: it also resolves relative
+    imports (`from . import x`) and `from pkg import module`. `path` is
+    relative to the repository root (`pkg/models.py`); a unique ending such
+    as `models.py` is enough. Only imports between project files count, not
+    the standard library or third-party packages.
+    """
+    return importers_of_in(default_indexer(), path)
 
 
 def main() -> None:
