@@ -190,6 +190,31 @@ class PythonIndexer:
         """
         return next((s for s in self.symbols_in(path) if s.name == name), None)
 
+    def find_everywhere(self, name: str) -> list[Symbol]:
+        """Return every symbol called ``name`` in any Python file under the root.
+
+        A symbol matches if its qualified name is ``name`` or ends with
+        ``"." + name``: ``run`` finds both ``run`` and ``Worker.run``, while
+        ``Worker.run`` finds only the method. ``un`` finds neither, because
+        it is not a whole part of the name. Results follow the order of
+        ``python_files()`` and, within a file, the order in the file.
+        """
+        # We return all matches, not the first one: with two methods called
+        # ``run`` the caller (usually a model) has to see both to pick the
+        # right one, instead of silently working on the wrong one.
+        suffix = "." + name
+        matches: list[Symbol] = []
+        for path in self.python_files():
+            try:
+                symbols = self.symbols_in(path)
+            except FileNotFoundError:
+                # Deleted between the directory walk and the read; skip it.
+                continue
+            matches.extend(
+                s for s in symbols if s.name == name or s.name.endswith(suffix)
+            )
+        return matches
+
     def symbol_at(self, path: str, line: int) -> Symbol | None:
         """Return the innermost symbol that contains ``line``, or None.
 
