@@ -23,6 +23,8 @@ const els = {
   rejectBtn: $("rejectBtn"),
   context: $("context"),
   budget: $("budget"),
+  liveToggle: $("liveToggle"),
+  notice: $("notice"),
 };
 
 // Starea paginii
@@ -56,21 +58,30 @@ function plural(n, one, many) {
 
 // ---------- Pașii agenților ----------
 
-function addStep(step, isQa) {
-  const li = document.createElement("li");
+// Completează (sau actualizează) un rând din lista de pași.
+function fillStep(li, step, isQa) {
   const classes = ["step", step.kind];
   if (step.status) classes.push(step.status);
   if (isQa) classes.push("qa");
   li.className = classes.join(" ");
 
-  const tag = step.server ? `<div class="tag">MCP · ${escapeHtml(step.server)}</div>` : "";
+  let tag = "";
+  if (step.server) tag = `<div class="tag">MCP · ${escapeHtml(step.server)}</div>`;
+  else if (step.tag) tag = `<div class="tag plain">${escapeHtml(step.tag)}</div>`;
+
   li.innerHTML = `
     ${tag}
     <div class="title">${escapeHtml(step.title)}</div>
-    <div class="detail">${escapeHtml(step.detail)}</div>
+    <div class="detail">${escapeHtml(step.detail ?? "")}</div>
   `;
+}
+
+function addStep(step, isQa) {
+  const li = document.createElement("li");
+  fillStep(li, step, isQa);
   els.timeline.appendChild(li);
   li.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  return li;
 }
 
 // ---------- Modificările propuse ----------
@@ -94,11 +105,15 @@ function cardFor(id) {
   return els.changes.querySelector(`.change[data-id="${id}"]`);
 }
 
-// Pune o modificare în coloana din mijloc. Cele propuse de QA stau ascunse până le vine rândul.
+// Pune o modificare din datele de test în coloana din mijloc.
+// Cele propuse de QA stau ascunse până le vine rândul.
 function addChange(id, visible) {
   const change = MOCK.changes.find((c) => c.id === id);
-  if (!change) return;
+  if (change) addChangeCard(change, visible);
+}
 
+// Desenează cardul unei modificări (folosit și de modul live, din live.js).
+function addChangeCard(change, visible) {
   const card = document.createElement("div");
   card.className = "change";
   card.dataset.id = change.id;
@@ -139,7 +154,12 @@ function updateReview() {
   els.emptyChanges.hidden = visible > 0;
   els.changesCount.textContent = visible ? plural(visible, "propusă", "propuse") : "";
 
-  if (phase === "coder-done") {
+  if (phase === "live-done") {
+    els.review.hidden = visible === 0;
+    els.reviewActions.hidden = true;
+    els.reviewNote.textContent =
+      "Agentul a scris deja aceste modificări în proiect. Acceptă / Respinge pe date reale vine în pasul următor.";
+  } else if (phase === "coder-done") {
     els.review.hidden = false;
     els.reviewActions.hidden = true;
     els.reviewNote.textContent = "Modificarea e încă în sandbox. Apasă „Rulează QA”, apoi le verifici una câte una.";
@@ -356,7 +376,12 @@ async function finishReview() {
 els.project.textContent = MOCK.project;
 els.agent.textContent = MOCK.agent;
 els.prompt.value = MOCK.prompt;
-els.sendBtn.addEventListener("click", runAgent);
+
+// „Trimite” pornește fie povestea cu date de test, fie OpenCode-ul real (live.js).
+function isLiveMode() {
+  return Boolean(els.liveToggle && els.liveToggle.checked);
+}
+els.sendBtn.addEventListener("click", () => (isLiveMode() ? runLive() : runAgent()));
 els.qaBtn.addEventListener("click", runQa);
 els.acceptBtn.addEventListener("click", () => decide(true));
 els.rejectBtn.addEventListener("click", () => decide(false));
