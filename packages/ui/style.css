@@ -298,6 +298,25 @@ body { display: flex; flex-direction: column; }
 
 /* Ecran mai mic: coloanele se pun una sub alta */
 @media (max-width: 1100px) {
-  .layout { grid-template-columns: 1fr; }
-  .panel, .panel.left, .panel.middle, .panel .scroll { overflow: visible; }
+  html, body { height: auto; }
+  body { display: block; }
+  .topbar { flex-wrap: wrap; }
+  .layout { display: block; }
+  .panel, .panel.left, .panel.middle, .panel .scroll { overflow: visible; min-width: 0; }
+  .panel { border-bottom: 1px solid var(--border); }
+  .panel-head { position: static; }
+  .review { position: sticky; bottom: 0; z-index: 2; flex-wrap: wrap; }
 }
+
+/* Comutatorul „OpenCode live” */
+.chip.mode { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; color: var(--text); }
+.chip.mode input { margin: 0; accent-color: var(--green); cursor: pointer; }
+.chip.mode:has(input:disabled) { opacity: 0.5; cursor: not-allowed; }
+.notice.live { color: var(--green); }
+
+/* Pași în modul live */
+.tag.plain { color: var(--muted); }
+.step.running::before { background: var(--amber); }
+.step .detail { white-space: pre-wrap; overflow-wrap: anywhere; }
+.perm-actions { display: flex; gap: 8px; margin-top: 8px; }
+.step .title { overflow-wrap: anywhere; }

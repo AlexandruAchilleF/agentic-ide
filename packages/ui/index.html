@@ -4,6 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>OrchestronAI — Agentic IDE</title>
+  <meta name="claude:search" content="A dark, IDE-style mock interface for an agentic coding tool, running on sample data. You type a request, watch the agent's steps appear one by one, see the code context it chose and a QA summary, then accept or reject each proposed code change. Resembles a code review or AI coding assistant dashboard." />
+  <link rel="icon" href="data:," />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
@@ -14,6 +16,9 @@
       <span class="sub">Agentic IDE</span>
     </div>
     <div class="meta">
+      <label class="chip mode" title="Pornit: cererea merge la OpenCode-ul real. Oprit: date de test.">
+        <input type="checkbox" id="liveToggle" /> OpenCode live
+      </label>
       <span class="chip">proiect: <b id="project"></b></span>
       <span class="chip">agent: <b id="agent"></b></span>
       <span id="status" class="status idle">Inactiv</span>
@@ -21,7 +26,7 @@
     </div>
   </header>
 
-  <div class="notice">Date de test · interfața nu e încă legată la OpenCode</div>
+  <div id="notice" class="notice">Date de test · interfața nu e încă legată la OpenCode</div>
 
   <main class="layout">
     <!-- Coloana 1: cererea + pașii agentului -->
@@ -68,5 +73,6 @@
 
   <script src="mockData.js"></script>
   <script src="app.js"></script>
+  <script src="live.js"></script>
 </body>
 </html>
