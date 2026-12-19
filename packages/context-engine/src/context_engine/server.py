@@ -6,11 +6,13 @@ function decorated with ``@server.tool()`` becomes a tool the model can call;
 its docstring and type hints become the description and argument schema the
 model sees, so they are written for the model, not only for us.
 
-There are two tools, both answering what grep answers badly:
+There are three tools, each answering what grep answers badly:
 
 - ``find_symbol``, built on ``PythonIndexer``: the exact lines of a symbol;
 - ``importers_of``, built on ``ImportGraph``: which project files import a
-  given file, i.e. what may break if it changes.
+  given file, i.e. what may break if it changes;
+- ``get_context``, built on ``RepoRetriever``: the code relevant to a target
+  or a task, ranked and cut to a token budget, with a reason per item.
 
 The server replaces the orchestrator's walking-skeleton stub under the same
 server name.
@@ -21,9 +23,17 @@ from functools import cache
 from pathlib import Path
 
 from mcp.server import MCPServer
+from pydantic import ValidationError
 
 from context_engine.imports import ImportGraph
 from context_engine.indexer import PythonIndexer, Symbol
+from context_engine.models import (
+    DEFAULT_TOKEN_BUDGET,
+    ContextRequest,
+    ContextResponse,
+    Target,
+)
+from context_engine.repo_retriever import RepoRetriever
 
 # Environment variable that overrides the indexed directory. Without it we
 # index the working directory, which is the repository root when OpenCode
@@ -159,6 +169,98 @@ def importers_of(path: str) -> str:
     the standard library or third-party packages.
     """
     return importers_of_in(default_indexer(), path)
+
+
+@cache
+def default_retriever() -> RepoRetriever:
+    # Shares the indexer, so get_context and find_symbol use one parse cache.
+    return RepoRetriever(default_indexer().root, indexer=default_indexer())
+
+
+def _fence(content: str) -> str:
+    """A Markdown code fence longer than any run of backticks in ``content``."""
+    longest, run = 0, 0
+    for char in content:
+        run = run + 1 if char == "`" else 0
+        longest = max(longest, run)
+    return "`" * max(3, longest + 1)
+
+
+def format_response(response: ContextResponse, budget: int) -> str:
+    """Render a ContextResponse as text the model can read and cite."""
+    count = len(response.items)
+    header = (
+        f"{count} item{'s' if count != 1 else ''}, "
+        f"{response.tokens_used} of {budget} tokens"
+    )
+    if response.truncated:
+        header += " (truncated: some relevant code did not fit the budget)"
+    blocks = [header + "."]
+    for item in response.items:
+        fence = _fence(item.content)
+        language = "python" if item.path.endswith(".py") else ""
+        blocks.append(
+            f"## {item.path}:{item.start_line}-{item.end_line} {item.kind} "
+            f"(score {item.score:.2f})\n"
+            f"Why: {item.reason}\n"
+            f"{fence}{language}\n{item.content.rstrip()}\n{fence}"
+        )
+    return "\n\n".join(blocks)
+
+
+def get_context_in(
+    retriever: RepoRetriever,
+    path: str | None = None,
+    symbol: str | None = None,
+    line: int | None = None,
+    query: str | None = None,
+    token_budget: int | None = None,
+) -> str:
+    """Answer a get_context call with the given retriever, as text for the model.
+
+    Kept separate from the tool for the same reason as ``find_symbol_in``.
+    """
+    # The model often sends "" for an argument it does not want to set.
+    # `x or None` turns those empty strings (and line=0) into "not given".
+    path, symbol, query = path or None, symbol or None, query or None
+    line = line or None
+    budget = token_budget or DEFAULT_TOKEN_BUDGET
+    if path is None and (symbol is not None or line is not None):
+        return "`symbol` and `line` narrow down `path`; give `path` too."
+    try:
+        target = Target(path=path, symbol=symbol, line=line) if path else None
+        request = ContextRequest(target=target, query=query, token_budget=budget)
+        response = retriever.retrieve_sync(request)
+    # ValidationError covers a request with neither path nor query and a bad
+    # budget; ValueError covers a path outside the project or not found.
+    except ValidationError as error:
+        problems = "; ".join(e["msg"] for e in error.errors())
+        return f"Invalid get_context call: {problems}."
+    except ValueError as error:
+        return f"Cannot get context: {error}. Paths are relative to the repo root."
+    return format_response(response, budget)
+
+
+@server.tool()
+def get_context(
+    path: str | None = None,
+    symbol: str | None = None,
+    line: int | None = None,
+    query: str | None = None,
+    token_budget: int | None = None,
+) -> str:
+    """Get the code relevant to a file, symbol or task, within a token budget.
+
+    Use this at the start of a task instead of reading whole files: it returns
+    the target's exact lines, then the project files it imports and that
+    import it, then code that mentions the words of `query`, most relevant
+    first, each with the reason it was chosen. Give `path` (relative to the
+    repo root), optionally narrowed by `symbol` (`run` or `Worker.run`) or
+    `line`; or give only `query` (the task in your words) when you do not
+    know the files yet; or both. `token_budget` caps the answer (default
+    8000). Lines are 1-based and inclusive.
+    """
+    return get_context_in(default_retriever(), path, symbol, line, query, token_budget)
 
 
 def main() -> None:

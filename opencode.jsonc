@@ -4,7 +4,7 @@
   "default_agent": "planner",
   "mcp": {
     "servers": {
-      // find_symbol over the real index. --project (not --directory) keeps
+      // find_symbol, importers_of and get_context. --project (not --directory) keeps
       // the working directory at the repo root, which is what gets indexed.
       "context-engine": {
         "type": "local",

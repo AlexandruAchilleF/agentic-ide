@@ -15,6 +15,7 @@ from context_engine.models import (
     ItemKind,
     Target,
 )
+from context_engine.repo_retriever import RepoRetriever
 from context_engine.retriever import ContextRetriever
 
 __version__ = "0.1.0"
@@ -29,5 +30,6 @@ __all__ = [
     "ContextRetriever",
     "ItemKind",
     "MockRetriever",
+    "RepoRetriever",
     "Target",
 ]

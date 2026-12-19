@@ -8,7 +8,7 @@ The orchestrator uses it in its own tests and during early integration.
 from collections.abc import Sequence
 
 from context_engine.models import ContextItem, ContextRequest, ContextResponse
-from context_engine.tokens import estimate_tokens
+from context_engine.selection import select_within_budget
 
 PLACEHOLDER_PATH = "<mock>"
 """Path of the placeholder item returned for a query-only request."""
@@ -37,24 +37,7 @@ class MockRetriever:
             self._items if self._items is not None else (self._placeholder(request),)
         )
 
-        # Greedy selection: walk the items in order and keep each one that
-        # still fits. An item that does not fit is skipped, not a reason to
-        # stop, because a smaller item further on may still fit.
-        selected: list[ContextItem] = []
-        tokens_used = 0
-        for item in candidates:
-            cost = estimate_tokens(item.content)
-            if tokens_used + cost > request.token_budget:
-                continue
-            selected.append(item)
-            tokens_used += cost
-
-        return ContextResponse(
-            items=tuple(selected),
-            tokens_used=tokens_used,
-            # Fewer items selected than available means something was cut.
-            truncated=len(selected) < len(candidates),
-        )
+        return select_within_budget(candidates, request.token_budget)
 
     # @staticmethod: the method does not use `self`, it only builds a value
     # from its argument.
