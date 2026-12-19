@@ -1,4 +1,4 @@
-"""Tests for the context engine's MCP server (find_symbol and importers_of)."""
+"""Tests for the context engine's MCP server and its three tools."""
 
 import asyncio
 from pathlib import Path
@@ -7,6 +7,7 @@ import pytest
 
 from context_engine import server
 from context_engine.indexer import PythonIndexer
+from context_engine.repo_retriever import RepoRetriever
 
 
 @pytest.fixture
@@ -130,11 +131,73 @@ def test_the_graph_sees_files_changed_after_the_first_call(
     assert "- shop/lonely.py" in server.importers_of_in(project, "shop/models.py")
 
 
-def test_the_model_sees_both_tools_with_their_arguments() -> None:
+def test_the_model_sees_the_tools_with_their_arguments() -> None:
     tools = {t.name: t for t in asyncio.run(server.server.list_tools())}
 
-    assert sorted(tools) == ["find_symbol", "importers_of"]
+    assert sorted(tools) == ["find_symbol", "get_context", "importers_of"]
     assert tools["find_symbol"].input_schema["required"] == ["name"]
     assert "instead of grep" in (tools["find_symbol"].description or "")
     assert tools["importers_of"].input_schema["required"] == ["path"]
     assert "import" in (tools["importers_of"].description or "")
+    # Every get_context argument is optional; the tool itself checks that
+    # at least a path or a query is given.
+    assert (
+        "required" not in tools["get_context"].input_schema
+        or not (tools["get_context"].input_schema["required"])
+    )
+
+
+@pytest.fixture
+def retriever(project: PythonIndexer) -> RepoRetriever:
+    return RepoRetriever(project.root, indexer=project, rg=None)
+
+
+def test_get_context_lists_items_with_reasons_and_code(
+    retriever: RepoRetriever,
+) -> None:
+    answer = server.get_context_in(retriever, path="shop/models.py", symbol="Item")
+
+    assert answer.startswith("3 items, ")
+    assert "## shop/models.py:1-2 class (score 1.00)\nWhy: target class Item\n" in (
+        answer
+    )
+    assert "```python\nclass Item:\n    pass\n```" in answer
+    assert "Why: imports the target (shop/models.py)" in answer
+
+
+def test_get_context_accepts_a_query_alone(retriever: RepoRetriever) -> None:
+    answer = server.get_context_in(retriever, query="Item")
+
+    assert "Why: mentions 'item'" in answer
+
+
+def test_get_context_treats_empty_strings_as_missing(
+    retriever: RepoRetriever,
+) -> None:
+    answer = server.get_context_in(retriever, path="", symbol="", line=0, query="")
+
+    assert answer.startswith("Invalid get_context call")
+    assert "target or query" in answer
+
+
+def test_get_context_needs_a_path_for_a_symbol(retriever: RepoRetriever) -> None:
+    assert "give `path` too" in server.get_context_in(retriever, symbol="Item")
+
+
+def test_get_context_reports_a_bad_path(retriever: RepoRetriever) -> None:
+    answer = server.get_context_in(retriever, path="../secret.py")
+
+    assert answer.startswith("Cannot get context: '../secret.py' is outside")
+
+
+def test_get_context_says_when_the_budget_cut_something(
+    retriever: RepoRetriever,
+) -> None:
+    answer = server.get_context_in(retriever, path="shop/models.py", token_budget=5)
+
+    assert "of 5 tokens (truncated" in answer
+
+
+def test_fence_is_longer_than_backticks_in_the_code() -> None:
+    assert server._fence("x = '```'") == "````"
+    assert server._fence("plain") == "```"
