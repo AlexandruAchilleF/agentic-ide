@@ -8,7 +8,9 @@ gathers candidates from three sources, gives each a fixed score, and lets
    ``PythonIndexer``, the symbol or a window around a target line, or the
    whole file;
 2. its neighbours in the ``ImportGraph``: the project files the target
-   imports (0.6), then the files that import it (0.5);
+   imports (0.6), then the files that import it (0.5). When the target is a
+   symbol, only the relevant parts of them: the definitions the symbol uses,
+   and the functions that call it;
 3. lines that mention the words of ``query``, found by ``textsearch``
    (0.1 to 0.4, higher when more of the query's words match).
 
@@ -18,6 +20,7 @@ Content is read from disk on every request, so uncommitted edits are visible.
 """
 
 import asyncio
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -45,6 +48,13 @@ MAX_SYMBOL_LINES = 80
 """A text match inside a longer symbol gets a window, not the whole symbol."""
 MAX_TEXT_FILES = 20
 MAX_ITEMS_PER_FILE = 3
+
+
+def _uses(name: str) -> re.Pattern[str]:
+    """A pattern for ``name`` as a whole identifier: ``run`` but not ``runner``."""
+    # (?<!...) and (?!...) are lookarounds: they check the character before
+    # and after the name without making it part of the match.
+    return re.compile(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])")
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,11 +122,12 @@ class RepoRetriever:
 
         if request.target is not None:
             path = self._check_path(request.target.path)
-            rng, kind, reason = self._target_range(request.target, path)
+            rng, kind, reason, focus = self._target_range(request.target, path)
             add(rng, kind, TARGET_SCORE, reason)
             if path.endswith(".py"):
-                for neighbour, score, why in self._import_neighbours(path):
-                    add(self._whole_file(neighbour), "file", score, why)
+                target_code = "".join(self._lines(path)[rng.start - 1 : rng.end])
+                for item in self._import_neighbours(path, focus, target_code):
+                    add(*item)
 
         if request.query is not None:
             for rng, kind, score, reason in self._text_matches(request.query):
@@ -142,8 +153,13 @@ class RepoRetriever:
             raise ValueError(msg)
         return file.relative_to(self.root).as_posix()
 
-    def _target_range(self, target: Target, path: str) -> tuple[_Range, str, str]:
-        """Narrow the target down to a symbol, a window or the whole file."""
+    def _target_range(
+        self, target: Target, path: str
+    ) -> tuple[_Range, str, str, Symbol | None]:
+        """Narrow the target down to a symbol, a window or the whole file.
+
+        Returns the range, its kind, the reason and the symbol it is, if any.
+        """
         is_python = path.endswith(".py")
         if target.symbol is not None and is_python:
             symbol = self._find_symbol(path, target.symbol)
@@ -151,14 +167,16 @@ class RepoRetriever:
                 return (
                     self._symbol_range(symbol),
                     symbol.kind,
-                    (f"target {symbol.kind} {symbol.name}"),
+                    f"target {symbol.kind} {symbol.name}",
+                    symbol,
                 )
             # Fall through: an unknown symbol still gets the whole file, and
             # the reason says why, instead of failing the whole request.
             return (
                 self._whole_file(path),
                 "file",
-                (f"target file; symbol '{target.symbol}' was not found in it"),
+                f"target file; symbol '{target.symbol}' was not found in it",
+                None,
             )
 
         if target.line is not None:
@@ -167,16 +185,17 @@ class RepoRetriever:
                 return (
                     self._symbol_range(symbol),
                     symbol.kind,
-                    (f"target line {target.line} is in {symbol.kind} {symbol.name}"),
+                    f"target line {target.line} is in {symbol.kind} {symbol.name}",
+                    symbol,
                 )
             total = self._line_count(path)
             line = min(target.line, max(total, 1))
             rng = _Range(
                 path, max(1, line - LINE_WINDOW), max(1, min(total, line + LINE_WINDOW))
             )
-            return rng, "snippet", f"lines around target line {target.line}"
+            return rng, "snippet", f"lines around target line {target.line}", None
 
-        return self._whole_file(path), "file", "target file"
+        return self._whole_file(path), "file", "target file", None
 
     def _find_symbol(self, path: str, name: str) -> Symbol | None:
         """Exact qualified name first, then a unique-ending match (``run``)."""
@@ -191,12 +210,49 @@ class RepoRetriever:
 
     # ---------- the import graph ----------
 
-    def _import_neighbours(self, path: str) -> Iterable[tuple[str, float, str]]:
+    def _import_neighbours(
+        self, path: str, focus: Symbol | None, target_code: str
+    ) -> Iterable[tuple[_Range, str, float, str]]:
+        """Candidates from the files the target imports and that import it.
+
+        Without a ``focus`` symbol the neighbours come as whole files. With
+        one, whole files would mostly be noise (and often too big for the
+        budget), so only the parts that touch the symbol are kept.
+        """
         graph = ImportGraph.build(self._indexer)
         for imported in graph.imports_of(path):
-            yield imported, IMPORTED_SCORE, f"imported by the target ({path})"
+            if focus is None:
+                why = f"imported by the target ({path})"
+                yield self._whole_file(imported), "file", IMPORTED_SCORE, why
+                continue
+            # Top-level definitions of the imported file that the target's
+            # code mentions by name: what it calls, instantiates or extends.
+            used = [
+                s
+                for s in self._indexer.symbols_in(imported)
+                if "." not in s.name and _uses(s.name).search(target_code)
+            ]
+            for symbol in used[:MAX_ITEMS_PER_FILE]:
+                why = f"defines {symbol.name}, which the target uses"
+                yield self._symbol_range(symbol), symbol.kind, IMPORTED_SCORE, why
+
         for importer in graph.importers_of(path):
-            yield importer, IMPORTER_SCORE, f"imports the target ({path})"
+            if focus is None:
+                why = f"imports the target ({path})"
+                yield self._whole_file(importer), "file", IMPORTER_SCORE, why
+                continue
+            # The last part of "Worker.run" is what callers write: w.run().
+            short = focus.name.rpartition(".")[2]
+            pattern = _uses(short)
+            lines = [
+                number
+                for number, text in enumerate(self._lines(importer), start=1)
+                if pattern.search(text)
+            ]
+            hits = FileHits(importer, lines=lines)
+            for rng, kind in self._hit_ranges(hits):
+                why = f"imports the target and uses {short}"
+                yield rng, kind, IMPORTER_SCORE, why
 
     # ---------- text matches ----------
 
@@ -225,7 +281,7 @@ class RepoRetriever:
         path = file_hits.path
         total = self._line_count(path)
         ranges: list[tuple[_Range, str]] = []
-        for line in file_hits.lines:
+        for line in sorted(file_hits.lines):
             symbol = self._symbol_at(path, line)
             if symbol is not None:
                 rng, kind = self._symbol_range(symbol), str(symbol.kind)
@@ -235,10 +291,18 @@ class RepoRetriever:
                     _Range(path, start, min(total, line + HIT_WINDOW)),
                     "snippet",
                 )
-            if not any(r.contains(rng) for r, _ in ranges):
-                ranges.append((rng, kind))
+            if any(r.contains(rng) for r, _ in ranges):
+                continue
+            # Two snippet windows that overlap or touch become one, instead of
+            # three items that repeat the same lines (1-4, 1-6, 1-7).
+            if ranges and kind == "snippet" and ranges[-1][1] == "snippet":
+                last = ranges[-1][0]
+                if rng.start <= last.end + 1:
+                    ranges[-1] = (_Range(path, last.start, rng.end), "snippet")
+                    continue
             if len(ranges) == MAX_ITEMS_PER_FILE:
                 break
+            ranges.append((rng, kind))
         return ranges
 
     def _symbol_at(self, path: str, line: int) -> Symbol | None:

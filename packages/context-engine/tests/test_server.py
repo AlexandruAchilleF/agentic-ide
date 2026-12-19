@@ -157,12 +157,13 @@ def test_get_context_lists_items_with_reasons_and_code(
 ) -> None:
     answer = server.get_context_in(retriever, path="shop/models.py", symbol="Item")
 
-    assert answer.startswith("3 items, ")
+    # api.py imports models.py but never uses Item, so only cart.py follows.
+    assert answer.startswith("2 items, ")
     assert "## shop/models.py:1-2 class (score 1.00)\nWhy: target class Item\n" in (
         answer
     )
     assert "```python\nclass Item:\n    pass\n```" in answer
-    assert "Why: imports the target (shop/models.py)" in answer
+    assert "Why: imports the target and uses Item" in answer
 
 
 def test_get_context_accepts_a_query_alone(retriever: RepoRetriever) -> None:

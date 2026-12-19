@@ -68,6 +68,12 @@ def test_matches_whole_words_only(repo: Path, rg: str | None) -> None:
     assert _search(repo, ["run"], rg) == {}
 
 
+def test_underscore_separates_words(tmp_path: Path, rg: str | None) -> None:
+    (tmp_path / "s.py").write_text("def select_within_budget():\n    pass\n")
+
+    assert _search(tmp_path, ["budget"], rg)["s.py"].lines == [1]
+
+
 def test_skips_hidden_directories(repo: Path, rg: str | None) -> None:
     assert ".hidden/x.py" not in _search(repo, ["cart"], rg)
 

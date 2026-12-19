@@ -117,14 +117,15 @@ def search(root: Path, terms: list[str], *, rg: str | None = RIPGREP) -> SearchH
     """Find the lines under ``root`` that contain any of ``terms``.
 
     Matching is case-insensitive and on whole words, so ``run`` does not match
-    ``runner``. Paths in the result are relative to ``root`` with forward
+    ``runner``. Unlike ripgrep's ``--word-regexp``, ``_`` separates words, so
+    ``budget`` matches ``select_within_budget``: queries are written in plain
+    words, code in snake_case. Paths in the result are relative to ``root`` with forward
     slashes. ``rg`` is the ripgrep executable, found on PATH at import time
     by default; with None the slower pure-Python fallback runs instead.
     """
     if not terms:
         return {}
-    # \b marks a word boundary, the same rule as ripgrep's --word-regexp.
-    patterns = {t: re.compile(rf"\b{re.escape(t)}\b", re.IGNORECASE) for t in terms}
+    patterns = {t: re.compile(_word_regex(t), re.IGNORECASE) for t in terms}
     lines = (
         _ripgrep(rg, root, terms)
         if rg is not None
@@ -141,6 +142,15 @@ def search(root: Path, terms: list[str], *, rg: str | None = RIPGREP) -> SearchH
     return hits
 
 
+def _word_regex(term: str) -> str:
+    """A regex for ``term`` between non-alphanumeric characters (or line ends).
+
+    Written without lookarounds, which ripgrep's default regex engine lacks,
+    so the same pattern works in ripgrep and in Python's ``re``.
+    """
+    return rf"(?:^|[^A-Za-z0-9]){re.escape(term)}(?:$|[^A-Za-z0-9])"
+
+
 def _ripgrep(
     executable: str, root: Path, terms: list[str]
 ) -> Iterator[tuple[str, int, str]]:
@@ -148,8 +158,6 @@ def _ripgrep(
     command = [
         executable,
         "--ignore-case",
-        "--word-regexp",
-        "--fixed-strings",  # terms are words, not regular expressions
         "--line-number",
         "--with-filename",
         "--no-heading",
@@ -158,7 +166,7 @@ def _ripgrep(
         "--max-count",
         str(MAX_HITS_PER_FILE),
         # One "-e" per term: ripgrep matches a line that has any of them.
-        *(arg for term in terms for arg in ("-e", term)),
+        *(arg for term in terms for arg in ("-e", _word_regex(term))),
         ".",
     ]
     # cwd=root and the "." above make ripgrep print paths relative to root.
@@ -202,3 +210,30 @@ def _python_scan(
             for line_no, line in enumerate(text.splitlines(), start=1):
                 if any(p.search(line) for p in patterns):
                     yield relative, line_no, line
+
+
+def project_files(root: Path, *, rg: str | None = RIPGREP) -> list[str]:
+    """Every file a search would look at, relative to ``root`` and sorted.
+
+    With ripgrep this honours ``.gitignore``; the fallback walks the tree
+    with the same pruning as ``_python_scan``.
+    """
+    if rg is not None:
+        result = subprocess.run(
+            [rg, "--files", "."], cwd=root, capture_output=True, text=True, check=False
+        )
+        if result.returncode == 0:
+            return sorted(
+                line.removeprefix("./") for line in result.stdout.splitlines()
+            )
+    files: list[str] = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [
+            d for d in dirnames if not d.startswith(".") and d not in _SKIPPED_DIRS
+        ]
+        files.extend(
+            (Path(dirpath) / f).relative_to(root).as_posix()
+            for f in filenames
+            if not f.startswith(".")
+        )
+    return sorted(files)

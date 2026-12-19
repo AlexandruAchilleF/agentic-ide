@@ -100,18 +100,49 @@ def test_target_line_returns_the_enclosing_symbol(retriever: RepoRetriever) -> N
     assert "line 5 is in function checkout" in first.reason
 
 
-def test_imports_then_importers_follow_the_target(retriever: RepoRetriever) -> None:
+def test_whole_file_target_brings_whole_neighbour_files(
+    retriever: RepoRetriever,
+) -> None:
+    request = ContextRequest(target=Target(path="shop/service.py"))
+
+    items = retriever.retrieve_sync(request).items
+
+    assert [(i.path, i.kind, i.score) for i in items] == [
+        ("shop/service.py", "file", TARGET_SCORE),
+        ("shop/models.py", "file", IMPORTED_SCORE),
+        ("api.py", "file", IMPORTER_SCORE),
+    ]
+    assert items[1].reason == "imported by the target (shop/service.py)"
+    assert items[2].reason == "imports the target (shop/service.py)"
+
+
+def test_symbol_target_brings_only_the_parts_that_touch_it(
+    retriever: RepoRetriever,
+) -> None:
     request = ContextRequest(target=Target(path="shop/service.py", symbol="checkout"))
 
     items = retriever.retrieve_sync(request).items
 
-    assert [(i.path, i.score) for i in items] == [
-        ("shop/service.py", TARGET_SCORE),
-        ("shop/models.py", IMPORTED_SCORE),
-        ("api.py", IMPORTER_SCORE),
+    assert [(i.path, i.kind, i.start_line, i.end_line) for i in items] == [
+        ("shop/service.py", "function", 4, 5),
+        # checkout's signature mentions Cart, so the class comes along...
+        ("shop/models.py", "class", 1, 6),
+        # ...and api.py calls checkout inside handle().
+        ("api.py", "function", 4, 5),
     ]
-    assert items[1].reason == "imported by the target (shop/service.py)"
-    assert items[2].reason == "imports the target (shop/service.py)"
+    assert items[1].reason == "defines Cart, which the target uses"
+    assert items[2].reason == "imports the target and uses checkout"
+
+
+def test_importer_that_does_not_use_the_symbol_is_left_out(
+    repo: Path, retriever: RepoRetriever
+) -> None:
+    (repo / "other.py").write_text("from shop import service\n\nX = 1\n")
+    request = ContextRequest(target=Target(path="shop/service.py", symbol="checkout"))
+
+    paths = [i.path for i in retriever.retrieve_sync(request).items]
+
+    assert "other.py" not in paths
 
 
 def test_query_only_request_finds_text_matches(retriever: RepoRetriever) -> None:
@@ -126,6 +157,16 @@ def test_query_only_request_finds_text_matches(retriever: RepoRetriever) -> None
     # A match inside a function returns that function, not a bare window.
     checkout = next(i for i in items if i.path == "shop/service.py")
     assert (checkout.kind, checkout.start_line) == ("function", 4)
+
+
+def test_nearby_matches_become_one_snippet(
+    repo: Path, retriever: RepoRetriever
+) -> None:
+    (repo / "notes.txt").write_text("refund\nrefund\n\nrefund\n")
+
+    items = retriever.retrieve_sync(ContextRequest(query="refund")).items
+
+    assert [(i.start_line, i.end_line) for i in items] == [(1, 4)]
 
 
 def test_text_match_inside_the_target_is_not_repeated(
