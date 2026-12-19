@@ -13,6 +13,10 @@ dependencies = [
     "tree-sitter-python>=0.25.0",
 ]
 
+# `uv sync` installs a `context-engine` command that calls cli.main.
+[project.scripts]
+context-engine = "context_engine.cli:main"
+
 [dependency-groups]
 dev = [
     "mypy>=2.4.1",
