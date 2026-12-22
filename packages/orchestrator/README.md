@@ -19,8 +19,9 @@ Owner: David Gaina
 
 Status: walking skeleton. The default agent is the `planner`: it reads the
 code, writes a plan and hands it to the `coder` subagent. The Planner cannot
-edit files or run shell commands. Both agents can call a stub `find_symbol`
-MCP tool (`src/orchestrator/stub_mcp.py`) that returns a fixed answer.
+edit files or run shell commands. Both agents start a task with the `context-engine`
+MCP tools (`get_context`, `find_symbol`, `importers_of`). The stub server of the
+walking skeleton (`src/orchestrator/stub_mcp.py`) is no longer used.
 
 ## Walking skeleton
 
